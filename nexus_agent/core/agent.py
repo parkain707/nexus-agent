@@ -5,7 +5,6 @@ Coordinates planning, execution, tool invocation, error recovery, and reflection
 
 import uuid
 from typing import Callable, List, Optional
-from datetime import datetime
 
 from nexus_agent.core.schema import (
     AgentConfig,
@@ -14,7 +13,7 @@ from nexus_agent.core.schema import (
     Message,
     TaskStep,
     ToolCall,
-    ToolResult,
+    utc_now,
 )
 from nexus_agent.core.llm import BaseLLMProvider, get_llm_provider
 from nexus_agent.core.memory import WorkingMemory, PersistentKnowledgeStore
@@ -176,7 +175,7 @@ class NexusAgent:
                         metadata={"tool_call_id": tc.id},
                     )
 
-            state.updated_at = datetime.utcnow()
+            state.updated_at = utc_now()
             self._emit("state_update", state.model_dump())
 
         # Check if exceeded max iterations

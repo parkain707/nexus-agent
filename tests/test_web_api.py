@@ -71,5 +71,5 @@ def test_stream_can_serialize_task_state(tmp_path, monkeypatch):
         assert test_client.post("/api/run", json={"goal": "hello"}).status_code == 200
         first = ws.receive_json()
         assert first["type"] == "state_update"
-        assert first["data"]["created_at"]
+        assert first["data"]["created_at"].endswith(("Z", "+00:00"))
         assert test_client.get("/api/status").json()["latest_state"]["status"] == "completed"

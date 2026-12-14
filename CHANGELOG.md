@@ -4,6 +4,7 @@ All notable changes to Nexus-Agent will be documented in this file.
 
 ## Unreleased
 
+- Include the UTC offset in task and message timestamps.
 - Add Groq to the CLI, Python provider factory and local dashboard (#2).
 - Keep tool requests paired with results, including failed and skipped calls.
 - Mark nonzero shell exits as tool failures. Direct calls to ExecuteCommandTool.run now raise RuntimeError on failure.

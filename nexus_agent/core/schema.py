@@ -5,8 +5,13 @@ Enforces strict schema validation (Oracle Anti-Hallucination Guard).
 
 from enum import Enum
 from typing import Any, Dict, List, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from pydantic import BaseModel, Field
+
+
+def utc_now() -> datetime:
+    """Timestamp events in UTC even when the dashboard uses another time zone."""
+    return datetime.now(timezone.utc)
 
 
 class AgentStatus(str, Enum):
@@ -30,7 +35,7 @@ class ToolCategory(str, Enum):
 class Message(BaseModel):
     role: str = Field(..., description="'system', 'user', 'assistant', or 'tool'")
     content: str = Field(..., description="Text content of the message")
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=utc_now)
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -56,7 +61,7 @@ class TaskStep(BaseModel):
     tool_call: Optional[ToolCall] = None
     observation: Optional[str] = None
     status: AgentStatus = AgentStatus.EXECUTING
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=utc_now)
 
 
 class AgentState(BaseModel):
@@ -68,8 +73,8 @@ class AgentState(BaseModel):
     steps: List[TaskStep] = Field(default_factory=list)
     final_output: Optional[str] = None
     error: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class AgentConfig(BaseModel):
