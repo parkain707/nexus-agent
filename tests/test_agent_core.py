@@ -89,3 +89,7 @@ def test_agent_loop_detection(tmp_path):
     # Anti-loop detector should have caught it after 3 calls
     assert len(reflections) >= 1
     assert "Loop detected" in reflections[0]["warning"]
+    history = agent.working_memory.get_messages()
+    assert history[-1].role == "tool"
+    assert history[-1].metadata["tool_call_id"] == "repeat"
+    assert "Loop detected" in history[-1].content

@@ -1,11 +1,12 @@
 """
 Multi-Provider LLM Abstraction Layer with Deterministic Mock Engine.
-Supports OpenAI, Anthropic, Gemini, Ollama, DeepSeek, and Offline Mock.
+Supports Groq, OpenAI, Anthropic, Gemini, Ollama, DeepSeek, and Offline Mock.
 """
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 import json
+import os
 import re
 
 from nexus_agent.core.schema import AgentConfig, Message, ToolCall
@@ -16,6 +17,11 @@ class BaseLLMProvider(ABC):
 
     def __init__(self, config: AgentConfig):
         self.config = config
+
+    def close(self):
+        client = getattr(self, "client", None)
+        if client is not None:
+            client.close()
 
     @abstractmethod
     def generate(
@@ -148,15 +154,53 @@ class DeterministicMockProvider(BaseLLMProvider):
         }
 
 
+GROQ_MODEL = "llama-3.3-70b-versatile"
+# Chat Completions endpoint, default model and dedicated credential variable.
+CHAT_PROVIDERS = {
+    "groq": ("https://api.groq.com/openai/v1", GROQ_MODEL, "GROQ_API_KEY"),
+    "openai": ("https://api.openai.com/v1", "gpt-4o", "OPENAI_API_KEY"),
+    "deepseek": ("https://api.deepseek.com", "deepseek-flash", "DEEPSEEK_API_KEY"),
+    "ollama": ("http://localhost:11434/v1", "llama3.2", None),
+    "vllm": ("http://localhost:8000/v1", None, None),
+}
+
+
+def _chat_message(message: Message) -> Dict[str, Any]:
+    """Serialize only the fields understood by the Chat Completions API."""
+    data: Dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.role == "assistant" and message.metadata.get("tool_calls"):
+        data["tool_calls"] = [
+            {
+                "type": "function",
+                "id": call.id,
+                "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+            }
+            for call in message.metadata["tool_calls"]
+        ]
+    if message.role == "tool":
+        data["tool_call_id"] = message.metadata["tool_call_id"]
+    return data
+
+
 class OpenAICompatibleProvider(BaseLLMProvider):
-    """Provider for OpenAI, DeepSeek, and local vLLM/Ollama OpenAI-compatible endpoints."""
+    """Provider for Chat Completions endpoints."""
 
     def __init__(self, config: AgentConfig):
         super().__init__(config)
         import httpx
+        name = config.provider.lower()
+        default_url, default_model, key_name = CHAT_PROVIDERS[name]
+        self.model = config.model if config.model and config.model != "mock-model" else default_model
+        if not self.model:
+            raise ValueError(f"Specify the model served by {name} with --model.")
+        self.base_url = (config.base_url or default_url).rstrip("/")
+        self.api_key = config.api_key
+        # A custom endpoint must never inherit a hosted provider's credential.
+        if key_name and self.base_url == default_url:
+            self.api_key = self.api_key or os.getenv(key_name)
+        if key_name and not (self.api_key or "").strip():
+            raise ValueError(f"Set {key_name} for {name}, or pass api_key explicitly for a custom endpoint.")
         self.client = httpx.Client(timeout=60.0)
-        self.api_key = config.api_key or "no-key"
-        self.base_url = config.base_url or "https://api.openai.com/v1"
 
     def generate(
         self,
@@ -164,14 +208,13 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         tools_schema: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         url = f"{self.base_url.rstrip('/')}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
-        }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         
         payload: Dict[str, Any] = {
-            "model": self.config.model or "gpt-4o",
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "model": self.model,
+            "messages": [_chat_message(m) for m in messages],
             "temperature": self.config.temperature
         }
         if tools_schema:
@@ -190,14 +233,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             fn = tc.get("function", {})
             args = fn.get("arguments", "{}")
             if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except Exception:
-                    args = {}
+                args = json.loads(args)
             parsed_tools.append(
                 ToolCall(
-                    id=tc.get("id", "call_0"),
-                    name=fn.get("name", "unknown"),
+                    id=tc["id"],
+                    name=fn["name"],
                     arguments=args
                 )
             )
@@ -221,7 +261,6 @@ class GeminiProvider(BaseLLMProvider):
 
     def __init__(self, config: AgentConfig):
         super().__init__(config)
-        import os
         import httpx
         self.client = httpx.Client(timeout=45.0)
         self.api_key = config.api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -290,7 +329,6 @@ class AnthropicClaudeProvider(BaseLLMProvider):
 
     def __init__(self, config: AgentConfig):
         super().__init__(config)
-        import os
         import httpx
         self.client = httpx.Client(timeout=45.0)
         self.api_key = config.api_key or os.getenv("ANTHROPIC_API_KEY") or os.getenv("CLAUDE_API_KEY")
@@ -370,7 +408,6 @@ class AnthropicClaudeProvider(BaseLLMProvider):
 
 def get_llm_provider(config: AgentConfig) -> BaseLLMProvider:
     """Factory function for LLM providers."""
-    import os
     provider_name = (config.provider or "mock").lower()
     if provider_name == "mock":
         return DeterministicMockProvider(config)
@@ -378,10 +415,6 @@ def get_llm_provider(config: AgentConfig) -> BaseLLMProvider:
         return GeminiProvider(config)
     elif provider_name in ["anthropic", "claude"]:
         return AnthropicClaudeProvider(config)
-    elif provider_name in ["openai", "deepseek", "ollama", "vllm"]:
+    elif provider_name in CHAT_PROVIDERS:
         return OpenAICompatibleProvider(config)
-    else:
-        # If Gemini API key is present on server, use Gemini as active provider, otherwise mock
-        if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
-            return GeminiProvider(config)
-        return DeterministicMockProvider(config)
+    raise ValueError("Unknown LLM provider.")

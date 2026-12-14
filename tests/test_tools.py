@@ -61,7 +61,7 @@ def test_file_ops_ast_validation(tmp_path):
     assert "Hi, {name}!" in updated_read
 
 
-def test_shell_command_sandbox_and_blacklist():
+def test_shell_command_sandbox_and_blacklist(monkeypatch):
     shell_tool = ExecuteCommandTool()
 
     # 1. Benign command
@@ -70,6 +70,7 @@ def test_shell_command_sandbox_and_blacklist():
     assert "[Exit Code: 0]" in out
 
     # 2. Dangerous command blocked by Sentinel/Oracle guardrails
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: pytest.fail("unexpected subprocess"))
     with pytest.raises(PermissionError) as exc:
         shell_tool.run("rm -rf /")
     assert "Security Alert: Command was blocked" in str(exc.value)

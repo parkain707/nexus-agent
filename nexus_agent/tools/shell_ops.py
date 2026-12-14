@@ -68,11 +68,11 @@ class ExecuteCommandTool(BaseTool):
                 output_lines.append(f"[STDERR]\n{stderr}")
 
             if exit_code != 0:
-                return "\n".join(output_lines)
+                raise RuntimeError("\n".join(output_lines))
 
             return "\n".join(output_lines) if (stdout or stderr) else f"[Exit Code: {exit_code}] (No output)"
 
         except subprocess.TimeoutExpired:
             raise TimeoutError(f"Command timed out after {timeout_seconds} seconds: '{command}'")
-        except Exception as e:
+        except OSError as e:
             raise RuntimeError(f"Failed to execute command '{command}': {str(e)}")

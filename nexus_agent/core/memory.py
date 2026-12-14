@@ -3,6 +3,7 @@ Hierarchical Memory Architecture for Nexus-Agent.
 Includes Working Context Buffer (short-term) and SQLite Persistent Knowledge & Mistake Journal (long-term).
 """
 
+from contextlib import closing
 import sqlite3
 import json
 from typing import Any, Dict, List, Optional
@@ -11,7 +12,7 @@ from nexus_agent.core.schema import Message
 
 
 class WorkingMemory:
-    """Token-aware sliding window working memory."""
+    """Keep the original instructions and trim complete tool exchanges."""
 
     def __init__(self, max_messages: int = 40):
         self.max_messages = max_messages
@@ -20,13 +21,19 @@ class WorkingMemory:
     def add_message(self, role: str, content: str, metadata: Optional[Dict[str, Any]] = None):
         msg = Message(role=role, content=content, metadata=metadata or {})
         self.messages.append(msg)
-        if len(self.messages) > self.max_messages:
-            # Preserve the initial system message and prune oldest user/assistant interactions
-            sys_msg = self.messages[0] if self.messages and self.messages[0].role == "system" else None
-            kept = self.messages[-self.max_messages:]
-            if sys_msg and kept[0].role != "system":
-                kept = [sys_msg] + kept[1:]
-            self.messages = kept
+        if len(self.messages) <= self.max_messages:
+            return
+        start = int(self.messages[0].role == "system")
+        if start and self.messages[1].role == "user" and self.max_messages >= 3:
+            start += 1
+        while len(self.messages) > self.max_messages:
+            end = start + 1
+            while end < len(self.messages) and self.messages[end].role == "tool":
+                end += 1
+            # Let one oversized batch finish rather than orphaning its results.
+            if end >= len(self.messages):
+                break
+            del self.messages[start:end]
 
     def get_messages(self) -> List[Message]:
         return list(self.messages)
@@ -49,7 +56,7 @@ class PersistentKnowledgeStore:
         return sqlite3.connect(self.db_path)
 
     def _init_db(self):
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS knowledge_items (
@@ -84,7 +91,7 @@ class PersistentKnowledgeStore:
 
     def record_snapshot(self, file_path: str, content_before: str, content_after: str, diff_summary: str = "") -> int:
         """Store a reversible snapshot before file modification."""
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO file_snapshots (file_path, content_before, content_after, diff_summary)
@@ -95,7 +102,7 @@ class PersistentKnowledgeStore:
 
     def list_snapshots(self, limit: int = 15) -> List[Dict[str, Any]]:
         """List recent reversible code snapshots."""
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT id, file_path, diff_summary, created_at
@@ -115,7 +122,7 @@ class PersistentKnowledgeStore:
 
     def rollback_snapshot(self, snapshot_id: int) -> Dict[str, Any]:
         """Roll back file to its exact state before the snapshot."""
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT file_path, content_before
@@ -140,7 +147,7 @@ class PersistentKnowledgeStore:
             }
 
     def record_knowledge(self, key: str, value: str, category: str = "general"):
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO knowledge_items (key, value, category, updated_at)
@@ -153,14 +160,14 @@ class PersistentKnowledgeStore:
             conn.commit()
 
     def get_knowledge(self, key: str) -> Optional[str]:
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("SELECT value FROM knowledge_items WHERE key = ?", (key,))
             row = cursor.fetchone()
             return row[0] if row else None
 
     def list_knowledge(self, category: Optional[str] = None) -> List[Dict[str, Any]]:
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             if category:
                 cursor.execute("SELECT key, value, category, updated_at FROM knowledge_items WHERE category = ?", (category,))
@@ -171,7 +178,7 @@ class PersistentKnowledgeStore:
 
     def record_reflection(self, task_id: str, error_signature: str, root_cause: str, remedy: str):
         """Record a mistake and remedy to prevent repeating errors."""
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO reflection_journal (task_id, error_signature, root_cause, remedy)
@@ -180,7 +187,7 @@ class PersistentKnowledgeStore:
             conn.commit()
 
     def recall_reflections(self, keyword: str) -> List[Dict[str, Any]]:
-        with self._get_conn() as conn:
+        with closing(self._get_conn()) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT task_id, error_signature, root_cause, remedy, created_at

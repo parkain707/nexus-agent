@@ -13,7 +13,7 @@ function initWebSocket() {
 
   ws.onopen = () => {
     statusPulse.classList.add('online');
-    statusText.textContent = 'ONLINE (SECURE)';
+    statusText.textContent = 'ONLINE';
     console.log('[NEXUS] WebSocket telemetry established.');
   };
 
@@ -106,6 +106,9 @@ function handleStreamEvent(type, data) {
   } else if (type === 'task_failed') {
     statState.textContent = 'FAILED';
     statState.style.color = 'var(--accent-rose)';
+    const error = document.createElement('p');
+    error.textContent = data.error || 'Task failed.';
+    stream.appendChild(error);
   } else if (type === 'reflection') {
     const reflBox = document.getElementById('reflections-list');
     const item = document.createElement('div');
@@ -282,7 +285,8 @@ async function sendChatMessage() {
       const data = await res.json();
       appendChatBubble('agent', data.reply);
     } else {
-      appendChatBubble('agent', `[오류] 서버 응답 오류 (${res.status})`);
+      const error = await res.json();
+      appendChatBubble('agent', typeof error.detail === 'string' ? error.detail : 'Request failed.');
     }
   } catch (err) {
     const indicator = document.getElementById('chat-typing-indicator');
@@ -369,9 +373,11 @@ function setupEvents() {
         })
       });
       if (!res.ok) {
-        throw new Error(`Server returned ${res.status}`);
+        const error = await res.json();
+        throw new Error(typeof error.detail === 'string' ? error.detail : 'Request failed.');
       }
     } catch (err) {
+      document.getElementById('stat-state').textContent = 'FAILED';
       alert(`Launch error: ${err.message}`);
     }
   });
