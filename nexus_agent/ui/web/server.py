@@ -7,20 +7,21 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Dict, List, Optional
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks
+from fastapi.encoders import jsonable_encoder
+from fastapi import HTTPException, FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from nexus_agent.version import __version__
 from nexus_agent.core.schema import AgentConfig, AgentStatus
 from nexus_agent.core.agent import NexusAgent
+from nexus_agent.core.llm import CHAT_PROVIDERS
 from nexus_agent.tools import create_default_registry
 
 app = FastAPI(title="Nexus-Agent Mission Control", version=__version__)
 
 STATIC_DIR = Path(__file__).parent / "static"
-STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # Active WebSocket connections
@@ -37,7 +38,7 @@ class RunRequest(BaseModel):
 
 
 async def broadcast_event(event_type: str, data: dict):
-    message = json.dumps({"type": event_type, "data": data})
+    message = json.dumps({"type": event_type, "data": jsonable_encoder(data)})
     disconnected = []
     for connection in active_connections:
         try:
@@ -59,75 +60,7 @@ async def serve_index():
 
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def robots():
-    content = """User-agent: *
-Allow: /
-Crawl-delay: 0
-
-User-agent: Googlebot
-Allow: /
-
-User-agent: Bingbot
-Allow: /
-
-User-agent: GPTBot
-Allow: /
-
-User-agent: Claude-Web
-Allow: /
-
-User-agent: PerplexityBot
-Allow: /
-
-User-agent: Applebot
-Allow: /
-
-User-agent: Baiduspider
-Allow: /
-
-User-agent: YandexBot
-Allow: /
-
-User-agent: facebookexternalhit
-Allow: /
-
-User-agent: Twitterbot
-Allow: /
-
-Sitemap: https://furnished-altered-incurred-webshots.trycloudflare.com/sitemap.xml
-"""
-    return PlainTextResponse(content, media_type="text/plain")
-
-
-@app.get("/sitemap.xml", response_class=Response)
-async def sitemap():
-    content = """<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>https://furnished-altered-incurred-webshots.trycloudflare.com/</loc>
-    <lastmod>2026-09-13</lastmod>
-    <changefreq>hourly</changefreq>
-    <priority>1.0</priority>
-  </url>
-  <url>
-    <loc>https://github.com/parkain707/nexus-agent</loc>
-    <lastmod>2026-09-13</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>0.9</priority>
-  </url>
-  <url>
-    <loc>https://github.com/parkain707/nexus-agent/releases/tag/v1.0.0</loc>
-    <lastmod>2026-09-13</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>
-</urlset>
-"""
-    return Response(content=content, media_type="application/xml")
-
-
-@app.get("/nexusagent2026indexnow.txt", response_class=PlainTextResponse)
-async def indexnow_key():
-    return PlainTextResponse("nexusagent2026indexnow", media_type="text/plain")
+    return "User-agent: *\nDisallow: /\n"
 
 
 @app.get("/api/status")
@@ -176,29 +109,38 @@ async def rollback_endpoint(req: RollbackRequest):
         return {"success": False, "error": str(e)}
 
 
-def run_agent_task(req: RunRequest, loop: asyncio.AbstractEventLoop):
-    config = AgentConfig(
-        provider=req.provider,
-        model=req.model,
-        max_iterations=req.max_iterations,
-        api_key=req.api_key
-    )
-    agent = NexusAgent(config=config)
+def build_agent(req, max_iterations: int) -> NexusAgent:
+    try:
+        return NexusAgent(config=AgentConfig(
+            provider=req.provider,
+            model=req.model,
+            max_iterations=max_iterations,
+            api_key=req.api_key,
+        ))
+    except ValueError as exc:
+        for _, _, key in CHAT_PROVIDERS.values():
+            if key and key in str(exc):
+                raise HTTPException(400, f"Set {key} on the server before using this provider.") from exc
+        raise HTTPException(400, "Invalid provider settings.") from exc
 
+
+def run_agent_task(agent: NexusAgent, goal: str, loop: asyncio.AbstractEventLoop):
     def event_callback(event_type: str, data: dict):
         asyncio.run_coroutine_threadsafe(broadcast_event(event_type, data), loop)
 
     agent.register_callback(event_callback)
-    final_state = agent.run(req.goal)
     global latest_agent_state
-    latest_agent_state = final_state.model_dump()
+    try:
+        state = agent.run(goal)
+        latest_agent_state = state.model_dump(mode="json")
+    except Exception:
+        latest_agent_state = {"status": "failed", "error": "Task failed. Check provider settings and connectivity."}
+        event_callback("task_failed", latest_agent_state)
+    finally:
+        agent.llm.close()
     asyncio.run_coroutine_threadsafe(
         broadcast_event("run_finished", latest_agent_state), loop
     )
-
-
-# Interactive Chat Sessions
-chat_sessions: Dict[str, NexusAgent] = {}
 
 
 class ChatRequest(BaseModel):
@@ -211,20 +153,9 @@ class ChatRequest(BaseModel):
 
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest):
-    """Multi-turn conversational endpoint with persistent session memory."""
+    # Each run clears working memory. Keep credentials and callbacks request-local too.
     session_id = req.session_id or "default"
-    if session_id not in chat_sessions:
-        config = AgentConfig(
-            provider=req.provider,
-            model=req.model,
-            max_iterations=10,
-            api_key=req.api_key
-        )
-        agent = NexusAgent(config=config)
-        chat_sessions[session_id] = agent
-    else:
-        agent = chat_sessions[session_id]
-
+    agent = build_agent(req, 10)
     loop = asyncio.get_event_loop()
 
     def chat_event_callback(event_type: str, data: dict):
@@ -240,8 +171,15 @@ async def chat_endpoint(req: ChatRequest):
     })
 
     # Run agent step
-    state = agent.run(req.message)
-    reply = state.final_output or "응답을 생성하였습니다."
+    try:
+        state = await asyncio.to_thread(agent.run, req.message)
+    except Exception as exc:
+        raise HTTPException(502, "Task failed. Check provider settings and connectivity.") from exc
+    finally:
+        agent.llm.close()
+    if state.status == AgentStatus.FAILED:
+        raise HTTPException(422, state.error)
+    reply = state.final_output
 
     # Broadcast agent reply
     await broadcast_event("chat_message", {
@@ -260,7 +198,8 @@ async def chat_endpoint(req: ChatRequest):
 @app.post("/api/run")
 async def start_run(req: RunRequest, background_tasks: BackgroundTasks):
     loop = asyncio.get_event_loop()
-    background_tasks.add_task(run_agent_task, req, loop)
+    agent = build_agent(req, req.max_iterations)
+    background_tasks.add_task(run_agent_task, agent, req.goal, loop)
     return {"status": "started", "goal": req.goal}
 
 

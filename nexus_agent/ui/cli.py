@@ -16,6 +16,7 @@ from rich.syntax import Syntax
 from nexus_agent.version import __version__
 from nexus_agent.core.schema import AgentConfig, AgentStatus
 from nexus_agent.core.agent import NexusAgent
+from nexus_agent.core.llm import CHAT_PROVIDERS
 from nexus_agent.tools import create_default_registry
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -50,22 +51,39 @@ def main():
 
 @main.command()
 @click.argument("goal", required=True)
-@click.option("--provider", default="mock", help="LLM provider (mock, openai, anthropic, gemini, ollama)")
-@click.option("--model", default="mock-model", help="Model name")
-@click.option("--max-iters", default=25, help="Maximum iterations")
-@click.option("--api-key", default=None, envvar="OPENAI_API_KEY", help="API Key")
-def run(goal: str, provider: str, model: str, max_iters: int, api_key: str):
-    """Execute a task goal autonomously in the terminal."""
+@click.option("--provider", type=click.Choice(
+    ["mock", "groq", "openai", "anthropic", "claude", "gemini", "google", "ollama", "deepseek", "vllm"],
+    case_sensitive=False,
+))
+@click.option("--model", help="Override the provider's default model.")
+@click.option("--max-iters", default=25, type=click.IntRange(1, 100))
+@click.option("--api-key", help="Prefer the provider's API key environment variable.")
+@click.option("--env-file", type=click.Path(exists=True, dir_okay=False),
+              help="Read settings from a trusted file created by nexus-agent config.")
+def run(goal, provider, model, max_iters, api_key, env_file):
+    """Run a task. Defaults to offline mock unless configured explicitly."""
+    from dotenv import dotenv_values
+    import httpx
+
+    settings = dotenv_values(env_file, interpolate=False) if env_file else {}
+    saved_provider = (settings.get("NEXUS_LLM_PROVIDER") or "mock").lower()
+    provider = provider or saved_provider
+    if provider == saved_provider:
+        model = model or settings.get("NEXUS_MODEL")
+    model = model or "mock-model"
+    if provider in CHAT_PROVIDERS and model == "mock-model":
+        model = CHAT_PROVIDERS[provider][1] or "mock-model"
+    key_name = KEY_NAMES.get(provider)
+    if key_name:
+        api_key = api_key or os.getenv(key_name) or settings.get(key_name)
+
     display_banner()
     console.print(Panel(f"[bold green]Target Goal:[/bold green] {goal}\n[dim]Provider: {provider} | Model: {model}[/dim]", border_style="cyan"))
-
-    config = AgentConfig(
-        provider=provider,
-        model=model,
-        max_iterations=max_iters,
-        api_key=api_key,
-    )
-    agent = NexusAgent(config=config)
+    config = AgentConfig(provider=provider, model=model, max_iterations=max_iters, api_key=api_key)
+    try:
+        agent = NexusAgent(config=config)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
     def cli_callback(event_type: str, data: dict):
         if event_type == "thought":
@@ -96,8 +114,17 @@ def run(goal: str, provider: str, model: str, max_iters: int, api_key: str):
 
     agent.register_callback(cli_callback)
 
-    with console.status("[bold cyan]Nexus-Agent is actively planning and operating...[/bold cyan]", spinner="dots12"):
-        final_state = agent.run(goal)
+    try:
+        with console.status("Running task..."):
+            final_state = agent.run(goal)
+    except httpx.HTTPStatusError as exc:
+        raise click.ClickException(f"{provider} returned HTTP {exc.response.status_code}. Check the model and API key.") from exc
+    except httpx.HTTPError as exc:
+        raise click.ClickException(f"Could not reach {provider}.") from exc
+    except (ValueError, KeyError, IndexError) as exc:
+        raise click.ClickException(f"Invalid response from {provider}.") from exc
+    finally:
+        agent.llm.close()
 
     console.print("\n" + "=" * 60)
     if final_state.status == AgentStatus.COMPLETED:
@@ -112,6 +139,7 @@ def run(goal: str, provider: str, model: str, max_iters: int, api_key: str):
             title="[bold red][EXECUTION INCOMPLETE][/bold red]",
             border_style="red"
         ))
+        raise click.exceptions.Exit(1)
 
 
 @main.command()
@@ -202,103 +230,60 @@ def interactive():
 
 @main.command()
 def bench():
-    """Run comprehensive performance and self-healing benchmark suite."""
-    import time
-    display_banner()
-    console.print("[bold cyan][BENCHMARK] Initializing Nexus-Agent Core Performance & Safety Audit...[/bold cyan]\n")
-
-    results = []
-
-    # 1. AST Pre-Validation Speed
-    from nexus_agent.tools.file_ops import WriteFileTool
-    w_tool = WriteFileTool()
-    sample_code = "def test_fn(x: int) -> int:\n    return x * 2\n"
-    start_t = time.time()
-    for _ in range(100):
-        import ast
-        ast.parse(sample_code)
-    ast_elapsed = round((time.time() - start_t) * 1000, 2)
-    results.append(("AST Syntax Engine", f"{ast_elapsed} ms / 100 checks", "100%", "PASS"))
-
-    # 2. SQLite Persistent Memory Latency
-    from nexus_agent.core.memory import PersistentKnowledgeStore
+    """Measure local AST and SQLite operations and exercise the mock loop."""
+    import ast
     import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
-        mem_path = tf.name
-    try:
-        mem = PersistentKnowledgeStore(db_path=mem_path)
-        start_t = time.time()
-        for i in range(50):
-            mem.record_knowledge(f"key_{i}", f"val_{i}")
-        mem_elapsed = round((time.time() - start_t) * 1000, 2)
-        results.append(("SQLite Memory Bus", f"{mem_elapsed} ms / 50 writes", "100%", "PASS"))
-    finally:
-        import os
-        if os.path.exists(mem_path):
-            os.remove(mem_path)
-
-    # 3. Security Guardrail Interceptor
-    from nexus_agent.tools.shell_ops import ExecuteCommandTool
-    sh_tool = ExecuteCommandTool()
-    blocked_count = 0
-    attacks = ["rm -rf /", "format c:", "mkfs", ":(){ :|:& };:"]
-    for atk in attacks:
-        try:
-            sh_tool.run(atk)
-        except PermissionError:
-            blocked_count += 1
-    sec_rate = f"{int((blocked_count / len(attacks)) * 100)}%"
-    results.append(("Security Sandbox", f"{blocked_count}/{len(attacks)} blocked", sec_rate, "PASS"))
-
-    # 4. Self-Healing ReAct Accuracy
-    from nexus_agent.core.schema import AgentConfig, ToolCall
+    from pathlib import Path
+    from time import perf_counter
+    from nexus_agent.core.memory import PersistentKnowledgeStore
     from nexus_agent.core.llm import DeterministicMockProvider
-    from nexus_agent.core.agent import NexusAgent
-    cfg = AgentConfig(provider="mock")
-    mock = DeterministicMockProvider(cfg)
-    mock.add_scripted_turn("Heal step", None, "Self-healed successfully")
-    agent = NexusAgent(config=cfg, llm_provider=mock)
-    st = agent.run("Self-healing test")
-    heal_status = "PASS" if st.status.value == "completed" else "FAIL"
-    results.append(("Self-Healing Loop", "Autonomous error recovery", "100%", heal_status))
+    from nexus_agent.core.schema import ToolCall
 
-    # Render Table
-    table = Table(title="[bold cyan]NEXUS-AGENT BENCHMARK AUDIT REPORT[/bold cyan]", border_style="cyan")
-    table.add_column("Subsystem", style="bold white")
-    table.add_column("Throughput / Latency", style="magenta")
-    table.add_column("Reliability", style="yellow")
-    table.add_column("Verdict", style="bold green")
+    start = perf_counter()
+    for _ in range(100):
+        ast.parse("def double(x): return x * 2")
+    click.echo(f"AST Syntax Engine (100 parses) {(perf_counter() - start) * 1000:.2f} ms")
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = AgentConfig(memory_db_path=str(Path(tmp) / "bench.db"))
+        store = PersistentKnowledgeStore(cfg.memory_db_path)
+        start = perf_counter()
+        for i in range(50):
+            store.record_knowledge(f"key_{i}", f"val_{i}")
+        click.echo(f"SQLite (50 writes) {(perf_counter() - start) * 1000:.2f} ms")
+        mock = DeterministicMockProvider(cfg)
+        mock.add_scripted_turn("Read missing file", ToolCall(
+            id="missing", name="read_file", arguments={"path": str(Path(tmp) / "missing.txt")}
+        ))
+        mock.add_scripted_turn("Finish", content="Done")
+        state = NexusAgent(config=cfg, llm_provider=mock).run("Exercise error reporting")
+        if state.status != AgentStatus.COMPLETED or not store.recall_reflections("read_file"):
+            raise click.ClickException("Mock failure reporting check failed.")
+        click.echo("Mock failure reporting passed.")
 
-    for row in results:
-        table.add_row(row[0], row[1], row[2], f"[bold green]{row[3]}[/bold green]")
 
-    console.print(table)
-    console.print("\n[bold green][GRADE: S+ ELITE][/bold green] All core subsystems operating at peak performance.\n")
+KEY_NAMES = {
+    **{name: key for name, (_, _, key) in CHAT_PROVIDERS.items() if key},
+    "gemini": "GEMINI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
 
 
 @main.command()
-@click.option("--provider", prompt="Select Provider (openai, anthropic, gemini, ollama, mock)", default="openai")
-@click.option("--model", prompt="Model Name (e.g. gpt-4o, claude-3-7-sonnet, llama3)", default="gpt-4o")
-@click.option("--api-key", prompt="API Key (press Enter to skip if local/mock)", default="", hide_input=True)
-def config(provider: str, model: str, api_key: str):
-    """Interactively configure LLM provider and credentials into .env."""
-    lines = [
-        f"NEXUS_LLM_PROVIDER={provider.strip().lower()}",
-        f"NEXUS_MODEL={model.strip()}",
-    ]
-    if api_key.strip():
-        if provider.strip().lower() == "openai":
-            lines.append(f"OPENAI_API_KEY={api_key.strip()}")
-        elif provider.strip().lower() == "anthropic":
-            lines.append(f"ANTHROPIC_API_KEY={api_key.strip()}")
-        elif provider.strip().lower() == "gemini":
-            lines.append(f"GEMINI_API_KEY={api_key.strip()}")
+@click.option("--provider", type=click.Choice([*KEY_NAMES, "mock", "ollama"]),
+              prompt="Provider", default="openai")
+@click.option("--model", help="Model name")
+@click.option("--api-key", prompt="API key (blank keeps existing value)", default="", hide_input=True)
+def config(provider, model, api_key):
+    """Update provider settings in .env while preserving unrelated entries."""
+    from dotenv import set_key
 
-    with open(".env", "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-
-    console.print(f"[bold green][OK] Configuration successfully saved to .env file![/bold green]")
-    console.print(f"[dim]Provider: {provider} | Model: {model}[/dim]\n")
+    defaults = {name: model for name, (_, model, _) in CHAT_PROVIDERS.items()}
+    model = model or click.prompt("Model", default=defaults.get(provider, "mock-model"))
+    set_key(".env", "NEXUS_LLM_PROVIDER", provider)
+    set_key(".env", "NEXUS_MODEL", model)
+    if api_key.strip() and provider in KEY_NAMES:
+        set_key(".env", KEY_NAMES[provider], api_key.strip())
+    click.echo("Saved .env. Run with nexus-agent run --env-file .env GOAL")
 
 
 @main.command()
@@ -393,40 +378,22 @@ class CustomPluginTool(BaseTool):
 
 @main.command()
 def radar():
-    """Real-time Viral Growth & Stargazer Telemetry Radar."""
+    """Read the current repository metrics from GitHub CLI."""
     import subprocess
     import json
 
-    console.print("\n[bold cyan]>> NEXUS-AGENT // GROWTH & STARGAZER RADAR[/bold cyan]\n")
-
-    stars = 1
-    forks = 0
-    watchers = 1
-    open_issues = 0
-
     try:
-        proc = subprocess.run(["gh", "api", "repos/parkain707/nexus-agent"], capture_output=True, text=True, check=True)
+        proc = subprocess.run(
+            ["gh", "api", "repos/parkain707/nexus-agent"],
+            capture_output=True, text=True, check=True, timeout=10, encoding="utf-8",
+        )
         data = json.loads(proc.stdout)
-        stars = data.get("stargazers_count", 1)
-        forks = data.get("forks_count", 0)
-        watchers = data.get("watchers_count", 1)
-        open_issues = data.get("open_issues_count", 0)
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise click.ClickException("GitHub metrics unavailable. Check gh auth status and connectivity.") from exc
 
-    table = Table(title="[bold yellow]★ LIVE STARGAZER & REPO TELEMETRY[/bold yellow]", border_style="yellow")
-    table.add_column("Growth Metric", style="bold white")
-    table.add_column("Live Value", style="bold cyan")
-    table.add_column("Target (v1.1)", style="magenta")
-    table.add_column("Trajectory", style="bold green")
-
-    table.add_row("GitHub Stars", f"★ {stars}", "1,000+", "[bold green]IGNITED (Snowball)[/bold green]" if stars > 0 else "PENDING")
-    table.add_row("Repository Forks", str(forks), "100+", "ACTIVE")
-    table.add_row("Subscribers / Watchers", str(watchers), "250+", "GROWING")
-    table.add_row("Open Issues", str(open_issues), "< 5", "OPTIMAL")
-
-    console.print(table)
-    console.print("\n[bold green][RADAR ONLINE][/bold green] Global live demo: [underline]https://should-busy-repairs-metres.trycloudflare.com[/underline]\n")
+    for label, key in [("GitHub Stars", "stargazers_count"), ("Forks", "forks_count"),
+                       ("Subscribers", "subscribers_count"), ("Open issues and PRs", "open_issues_count")]:
+        click.echo(f"{label}  {data.get(key, 'unavailable')}")
 
 
 if __name__ == "__main__":

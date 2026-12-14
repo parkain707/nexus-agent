@@ -120,6 +120,9 @@ class NexusAgent:
 
             # 3. Execute Tool Calls
             state.status = AgentStatus.EXECUTING
+            self.working_memory.add_message(
+                "assistant", content, metadata={"tool_calls": tool_calls}
+            )
             for tc in tool_calls:
                 # Anti-loop detection guard
                 sig = f"{tc.name}:{sorted(tc.arguments.items())}"
@@ -130,8 +133,9 @@ class NexusAgent:
                     warning_msg = f"Loop detected: Tool '{tc.name}' called with identical arguments 3 times. Stopping repeated call."
                     self._emit("reflection", {"warning": warning_msg})
                     self.working_memory.add_message(
-                        "user",
-                        f"System Notice: You are repeating the exact same tool call '{tc.name}'. Please reconsider your strategy."
+                        "tool",
+                        warning_msg + " Please reconsider your strategy.",
+                        metadata={"tool_call_id": tc.id},
                     )
                     continue
 
@@ -162,12 +166,14 @@ class NexusAgent:
                     )
                     self.working_memory.add_message(
                         "tool",
-                        f"Observation (FAILURE): {result.error}\nPlease diagnose the failure, reflect on the cause, and self-heal in the next step."
+                        f"Observation (FAILURE): {result.error}\nPlease diagnose the failure, reflect on the cause, and self-heal in the next step.",
+                        metadata={"tool_call_id": tc.id},
                     )
                 else:
                     self.working_memory.add_message(
                         "tool",
-                        f"Observation (SUCCESS):\n{result.output}"
+                        f"Observation (SUCCESS):\n{result.output}",
+                        metadata={"tool_call_id": tc.id},
                     )
 
             state.updated_at = datetime.utcnow()

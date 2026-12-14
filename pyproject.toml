@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-agent"
 version = "1.0.0"
-description = "Next-Gen Autonomous AI Engineering Agent with Dual-Engine UX (TUI + Cyberpunk Glassmorphism Web Visualizer), Self-Healing AST Code Engine, and Sandboxed Tools."
+description = "Python coding agent with a CLI, local dashboard, tool calling, and offline test provider."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [
     { name = "Nexus Agent Core Legion", email = "dev@nexus-agent.ai" }
 ]
@@ -25,7 +25,6 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -38,14 +37,20 @@ dependencies = [
     "rich>=13.0.0",
     "fastapi>=0.100.0",
     "uvicorn>=0.22.0",
+    "websockets>=12",
+    "python-dotenv>=1.0",
     "httpx>=0.24.0",
     "click>=8.1.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/parkain707/nexus-agent"
+Issues = "https://github.com/parkain707/nexus-agent/issues"
+Changelog = "https://github.com/parkain707/nexus-agent/blob/master/CHANGELOG.md"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
-    "pytest-asyncio>=0.21.0",
     "black>=23.0.0",
     "ruff>=0.1.0",
 ]
@@ -56,6 +61,9 @@ nexus = "nexus_agent.ui.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["nexus_agent*"]
+
+[tool.setuptools.package-data]
+"nexus_agent.ui.web" = ["static/*.html", "static/*.js", "static/*.css"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

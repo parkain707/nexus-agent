@@ -2,6 +2,16 @@
 
 All notable changes to Nexus-Agent will be documented in this file.
 
+## Unreleased
+
+- Add Groq to the CLI, Python provider factory and local dashboard (#2).
+- Keep tool requests paired with results, including failed and skipped calls.
+- Mark nonzero shell exits as tool failures. Direct calls to ExecuteCommandTool.run now raise RuntimeError on failure.
+- Ship the dashboard assets and WebSocket dependency in the wheel. Check the installed application in CI.
+- Use separate provider credentials, reject unknown providers and load CLI settings only with --env-file.
+- Report measured benchmark results and unavailable GitHub metrics without placeholder scores.
+- Add a Japanese guide (#3), refresh the English and Korean instructions and include a scripted offline example.
+
 ## [1.0.0] - 2026-09-12
 
 ### Initial Release

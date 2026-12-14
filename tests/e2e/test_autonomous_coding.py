@@ -114,6 +114,10 @@ def test_e2e_autonomous_coding_and_self_healing(tmp_path):
 
     assert final_state.status == AgentStatus.COMPLETED
     assert final_state.current_iteration == 6
+    assert final_state.steps[2].status == AgentStatus.REFLECTING
+    assert "AssertionError" in final_state.steps[2].observation
+    assert "ALL_TESTS_PASSED" in final_state.steps[4].observation
+    assert len(agent.persistent_store.recall_reflections("execute_command")) == 1
     assert "Successfully created string_tools" in final_state.final_output
 
     # Check that the file was indeed patched and works

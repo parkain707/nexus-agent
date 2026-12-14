@@ -73,7 +73,7 @@ class AgentState(BaseModel):
 
 
 class AgentConfig(BaseModel):
-    provider: str = Field(default="mock", description="LLM provider: mock, openai, anthropic, gemini, ollama, deepseek")
+    provider: str = Field(default="mock", description="LLM provider: mock, groq, openai, anthropic, gemini, ollama, deepseek")
     model: str = Field(default="mock-model")
     api_key: Optional[str] = None
     base_url: Optional[str] = None

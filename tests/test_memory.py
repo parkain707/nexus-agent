@@ -85,3 +85,14 @@ def test_persistent_knowledge_and_reflection():
     finally:
         if os.path.exists(temp_db):
             os.remove(temp_db)
+
+
+def test_history_keeps_goal_and_complete_batches():
+    mem = WorkingMemory(max_messages=6)
+    mem.add_message("system", "instructions")
+    mem.add_message("user", "goal")
+    for batch in ("old", "new"):
+        mem.add_message("assistant", batch)
+        mem.add_message("tool", "first")
+        mem.add_message("tool", "second")
+    assert [m.content for m in mem.get_messages()] == ["instructions", "goal", "new", "first", "second"]
